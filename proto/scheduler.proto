@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package chronos;
+
+enum TaskExecutionStatus {
+  TASK_EXECUTION_STATUS_UNSPECIFIED = 0;
+  TASK_EXECUTION_STATUS_STARTED = 1;
+  TASK_EXECUTION_STATUS_COMPLETED = 2;
+  TASK_EXECUTION_STATUS_FAILED = 3;
+}
+
+message AssignTaskRequest {
+  int64 task_id = 1;
+  string command = 2;
+}
+
+message AssignTaskResponse {
+  bool accepted = 1;
+  string message = 2;
+}
+
+message ReportStatusRequest {
+  int64 task_id = 1;
+  TaskExecutionStatus status = 2;
+  optional string output = 3;
+  optional int32 exit_code = 4;
+}
+
+message ReportStatusResponse {
+  bool acknowledged = 1;
+  string message = 2;
+}
+
+// Distributed Scheduler RPC Service
+service Scheduler {
+  // Coordinator -> Worker: Dispatches a task for execution
+  rpc AssignTask (AssignTaskRequest) returns (AssignTaskResponse);
+
+  // Worker -> Coordinator: Streams execution lifecycle updates (STARTED, COMPLETED, FAILED)
+  rpc ReportStatus (ReportStatusRequest) returns (ReportStatusResponse);
+}

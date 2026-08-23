@@ -1,0 +1,23 @@
+# Build artifacts
+build/
+cmake-build-*/
+*.o
+*.obj
+*.so
+*.a
+*.dll
+*.exe
+
+# Local docs (not intended for GitHub repo)
+docs/
+
+# IDE/editor folders
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Docker local runtime state
+*.log

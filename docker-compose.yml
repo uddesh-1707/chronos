@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: chronos_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: chronos
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d chronos"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+    networks:
+      - chronos_net
+
+  coordinator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: chronos:latest
+    container_name: chronos_coordinator
+    restart: unless-stopped
+    command: >
+      chronos_coordinator 
+      --coordinator_host=0.0.0.0 
+      --coordinator_port=50051 
+      --worker_address=worker:50052 
+      --poll_interval_ms=2000 
+      --lookahead_seconds=30 
+      --batch_size=10
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: chronos
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      COORDINATOR_HOST: "0.0.0.0"
+      COORDINATOR_PORT: "50051"
+      WORKER_TARGET_ADDR: "worker:50052"
+    ports:
+      - "50051:50051"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - chronos_net
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: chronos:latest
+    container_name: chronos_worker
+    restart: unless-stopped
+    command: >
+      chronos_worker 
+      --worker_address=0.0.0.0:50052 
+      --coordinator_address=coordinator:50051 
+      --threads=10
+    environment:
+      COORDINATOR_HOST: coordinator
+      COORDINATOR_PORT: "50051"
+      WORKER_BIND_ADDR: "0.0.0.0:50052"
+      WORKER_THREADS: "10"
+    ports:
+      - "50052:50052"
+    depends_on:
+      - coordinator
+    networks:
+      - chronos_net
+
+volumes:
+  postgres_data:
+
+networks:
+  chronos_net:
+    driver: bridge
