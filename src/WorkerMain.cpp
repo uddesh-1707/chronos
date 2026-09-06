@@ -12,9 +12,11 @@
 static void PrintUsage(const char* prog_name) {
     std::cout << "Usage: " << prog_name << " [options]\n\n"
               << "Options:\n"
+              << "  --worker_id=<num>                 Worker unique integer ID (default: 1 or WORKER_ID)\n"
               << "  --coordinator_address=<host:port> Coordinator target address (default: 127.0.0.1:50051)\n"
               << "  --worker_address=<host:port>      Worker listen address (default: 0.0.0.0:50052)\n"
               << "  --threads=<num>                   Thread pool execution capacity (default: 10)\n"
+              << "  --heartbeat_interval_sec=<sec>    Heartbeat reporting interval in seconds (default: 5)\n"
               << "  -h, --help                        Show this help message\n";
 }
 
@@ -31,9 +33,19 @@ int main(int argc, char** argv) {
         coordinator_addr.replace(0, 7, "127.0.0.1");
     }
 
+    int32_t worker_id = 1;
+    if (const char* wid = std::getenv("WORKER_ID")) {
+        try { worker_id = std::stoi(wid); } catch (...) {}
+    }
+
     size_t thread_pool_size = 10;
     if (const char* tp = std::getenv("WORKER_THREADS")) {
         try { thread_pool_size = std::stoul(tp); } catch (...) {}
+    }
+
+    int heartbeat_interval = 5;
+    if (const char* hi = std::getenv("HEARTBEAT_INTERVAL_SEC")) {
+        try { heartbeat_interval = std::stoi(hi); } catch (...) {}
     }
 
     // Default worker listen port to 50052 if it matches default coordinator port
@@ -47,9 +59,10 @@ int main(int argc, char** argv) {
         if (arg == "--help" || arg == "-h") {
             PrintUsage(argv[0]);
             return 0;
+        } else if (arg.rfind("--worker_id=", 0) == 0) {
+            try { worker_id = std::stoi(arg.substr(12)); } catch (...) {}
         } else if (arg.rfind("--coordinator_address=", 0) == 0) {
             coordinator_addr = arg.substr(22);
-            // Parse host and port for config
             auto colon = coordinator_addr.find(':');
             if (colon != std::string::npos) {
                 config.coordinator_host = coordinator_addr.substr(0, colon);
@@ -63,6 +76,8 @@ int main(int argc, char** argv) {
             config.worker_address = arg.substr(17);
         } else if (arg.rfind("--threads=", 0) == 0) {
             try { thread_pool_size = std::stoul(arg.substr(10)); } catch (...) {}
+        } else if (arg.rfind("--heartbeat_interval_sec=", 0) == 0) {
+            try { heartbeat_interval = std::stoi(arg.substr(25)); } catch (...) {}
         } else {
             spdlog::warn("Unrecognized command line argument: {}", arg);
         }
@@ -70,18 +85,19 @@ int main(int argc, char** argv) {
 
     spdlog::info("=================================================");
     spdlog::info("   Chronos Distributed Task Scheduler           ");
-    spdlog::info("   Worker Node                                   ");
+    spdlog::info("   Worker Node {}                                ", worker_id);
     spdlog::info("=================================================");
     spdlog::info("Worker Listen Address: {}", config.worker_address);
     spdlog::info("Coordinator Target:    {}:{}", config.coordinator_host, config.coordinator_port);
     spdlog::info("Thread Pool Workers:   {}", thread_pool_size);
+    spdlog::info("Heartbeat Interval:    {}s", heartbeat_interval);
 
     try {
         // 3. Setup Boost.Asio io_context and signal handling
         boost::asio::io_context io_ctx;
         boost::asio::signal_set signals(io_ctx, SIGINT, SIGTERM);
 
-        chronos::Worker worker(config, thread_pool_size);
+        chronos::Worker worker(config, thread_pool_size, worker_id, heartbeat_interval);
 
         // Run Worker in a dedicated thread
         std::thread worker_thread([&worker]() {

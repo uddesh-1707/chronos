@@ -59,3 +59,15 @@ target_link_libraries(chronos_worker
     spdlog::spdlog 
     ${CMAKE_THREAD_LIBS_INIT}
 )
+
+add_executable(chronos_scheduler ${COORDINATOR_SRC})
+target_compile_definitions(chronos_scheduler PRIVATE BUILD_SCHEDULER)
+target_link_libraries(chronos_scheduler 
+    ${PQXX_LIBRARIES}
+    gRPC::grpc++ 
+    protobuf::libprotobuf 
+    Boost::system 
+    Boost::filesystem 
+    spdlog::spdlog 
+    ${CMAKE_THREAD_LIBS_INIT}
+)

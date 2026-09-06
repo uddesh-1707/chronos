@@ -1,0 +1,53 @@
+# Multi-stage build for Chronos HTTP Scheduler
+# Stage 1: Build binary
+FROM ubuntu:24.04 AS builder
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    make \
+    g++ \
+    pkg-config \
+    libpqxx-dev \
+    libgrpc++-dev \
+    libprotobuf-dev \
+    protobuf-compiler \
+    protobuf-compiler-grpc \
+    libboost-system-dev \
+    libboost-filesystem-dev \
+    libspdlog-dev \
+    libfmt-dev \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY . .
+
+RUN mkdir -p build && cd build && \
+    cmake .. -DCMAKE_BUILD_TYPE=Release && \
+    make -j$(nproc) chronos_scheduler
+
+# Stage 2: Slim runtime container
+FROM ubuntu:24.04 AS runner
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
+    libpqxx-7.8t64 \
+    libgrpc++1.51t64 \
+    libprotobuf32t64 \
+    libboost-system1.83.0 \
+    libboost-filesystem1.83.0 \
+    libspdlog1.12 \
+    libfmt9 \
+    ca-certificates \
+    tzdata \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=builder /app/build/chronos_scheduler .
+
+EXPOSE 8080
+ENTRYPOINT ["./chronos_scheduler"]

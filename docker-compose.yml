@@ -1,16 +1,18 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
+    image: chronos-postgres:latest
     container_name: chronos_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: chronos
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-chronos}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mysecret}
     ports:
       - "5433:5432"
     volumes:
-      - ./schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d chronos"]
@@ -18,67 +20,79 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - chronos_net
+      - chronos-net
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile.scheduler
+    image: chronos-scheduler:latest
+    container_name: chronos_scheduler
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${POSTGRES_DB:-chronos}
+      DB_USER: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-mysecret}
+      SCHEDULER_HOST: "0.0.0.0"
+      SCHEDULER_PORT: "8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - chronos-net
 
   coordinator:
     build:
       context: .
-      dockerfile: Dockerfile
-    image: chronos:latest
+      dockerfile: Dockerfile.coordinator
+    image: chronos-coordinator:latest
     container_name: chronos_coordinator
     restart: unless-stopped
-    command: >
-      chronos_coordinator 
-      --coordinator_host=0.0.0.0 
-      --coordinator_port=50051 
-      --worker_address=worker:50052 
-      --poll_interval_ms=2000 
-      --lookahead_seconds=30 
-      --batch_size=10
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
-      DB_NAME: chronos
-      DB_USER: postgres
-      DB_PASSWORD: postgres
+      DB_NAME: ${POSTGRES_DB:-chronos}
+      DB_USER: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-mysecret}
       COORDINATOR_HOST: "0.0.0.0"
       COORDINATOR_PORT: "50051"
-      WORKER_TARGET_ADDR: "worker:50052"
+      POLL_INTERVAL_MS: "2000"
+      LOOKAHEAD_SECONDS: "30"
+      BATCH_SIZE: "10"
+      HEARTBEAT_INTERVAL_SEC: "5"
+      MAX_HEARTBEAT_MISSES: "3"
     ports:
       - "50051:50051"
     depends_on:
       postgres:
         condition: service_healthy
     networks:
-      - chronos_net
+      - chronos-net
 
   worker:
     build:
       context: .
-      dockerfile: Dockerfile
-    image: chronos:latest
-    container_name: chronos_worker
+      dockerfile: Dockerfile.worker
+    image: chronos-worker:latest
     restart: unless-stopped
-    command: >
-      chronos_worker 
-      --worker_address=0.0.0.0:50052 
-      --coordinator_address=coordinator:50051 
-      --threads=10
     environment:
       COORDINATOR_HOST: coordinator
       COORDINATOR_PORT: "50051"
       WORKER_BIND_ADDR: "0.0.0.0:50052"
-      WORKER_THREADS: "10"
-    ports:
-      - "50052:50052"
+      WORKER_THREADS: "4"
+      HEARTBEAT_INTERVAL_SEC: "5"
     depends_on:
       - coordinator
     networks:
-      - chronos_net
+      - chronos-net
 
 volumes:
   postgres_data:
 
 networks:
-  chronos_net:
+  chronos-net:
     driver: bridge

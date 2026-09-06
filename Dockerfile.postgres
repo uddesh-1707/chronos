@@ -1,0 +1,11 @@
+FROM postgres:16-alpine
+
+ENV POSTGRES_DB=chronos
+ENV POSTGRES_USER=postgres
+ENV POSTGRES_PASSWORD=mysecret
+
+# Auto-initialize database schema on first startup
+COPY schema.sql /docker-entrypoint-initdb.d/01_schema.sql
+
+EXPOSE 5432
+

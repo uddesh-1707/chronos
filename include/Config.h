@@ -64,6 +64,8 @@ struct Config {
     int poll_interval_ms = 2000;
     int lookahead_seconds = 30;
     int batch_size = 10;
+    int heartbeat_interval_sec = 5;
+    int max_heartbeat_misses = 3;
 
     static Config from_env() {
         Config cfg;
@@ -82,6 +84,12 @@ struct Config {
         }
         if (const char* bs = std::getenv("BATCH_SIZE")) {
             try { cfg.batch_size = std::stoi(bs); } catch (...) {}
+        }
+        if (const char* hi = std::getenv("HEARTBEAT_INTERVAL_SEC")) {
+            try { cfg.heartbeat_interval_sec = std::stoi(hi); } catch (...) {}
+        }
+        if (const char* mm = std::getenv("MAX_HEARTBEAT_MISSES")) {
+            try { cfg.max_heartbeat_misses = std::stoi(mm); } catch (...) {}
         }
 
         return cfg;

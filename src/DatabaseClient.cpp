@@ -1,6 +1,7 @@
 #include "DatabaseClient.h"
 #include <spdlog/spdlog.h>
 #include <chrono>
+#include <thread>
 #include <sstream>
 
 namespace chronos {
@@ -17,21 +18,42 @@ DatabaseClient::DatabaseClient(std::string connection_string)
 
 bool DatabaseClient::EnsureConnection() {
     std::lock_guard<std::mutex> lock(db_mutex_);
-    try {
-        if (!conn_ || !conn_->is_open()) {
-            spdlog::info("Connecting to PostgreSQL database...");
+    return EnsureConnectionLocked();
+}
+
+bool DatabaseClient::EnsureConnectionLocked() {
+    if (conn_ && conn_->is_open()) {
+        return true;
+    }
+
+    const int max_retries = 5;
+    const int retry_delay_seconds = 5;
+    std::string last_error;
+
+    for (int attempt = 1; attempt <= max_retries; ++attempt) {
+        try {
+            spdlog::info("Attempting to connect to PostgreSQL database (attempt {}/{})...", attempt, max_retries);
             conn_ = std::make_unique<pqxx::connection>(connection_string_);
             if (conn_->is_open()) {
-                spdlog::info("Successfully connected to PostgreSQL DB: {}", conn_->dbname());
+                spdlog::info("Successfully connected to PostgreSQL DB '{}' on attempt {}/{}", 
+                             conn_->dbname(), attempt, max_retries);
                 return true;
             }
+        } catch (const std::exception& e) {
+            last_error = e.what();
+            spdlog::warn("PostgreSQL connection attempt {}/{} failed: {}", attempt, max_retries, e.what());
+            conn_.reset();
         }
-        return true;
-    } catch (const std::exception& e) {
-        spdlog::error("Failed to connect to PostgreSQL: {}", e.what());
-        conn_.reset();
-        return false;
+
+        if (attempt < max_retries) {
+            spdlog::info("Sleeping for {} seconds before retry...", retry_delay_seconds);
+            std::this_thread::sleep_for(std::chrono::seconds(retry_delay_seconds));
+        }
     }
+
+    spdlog::critical("Failed to connect to PostgreSQL database after {} attempts. Last error: {}", 
+                     max_retries, last_error);
+    throw std::runtime_error("PostgreSQL connection failed after 5 retries: " + last_error);
 }
 
 Task DatabaseClient::RowToTask(const pqxx::row& row) {
@@ -59,13 +81,11 @@ std::vector<Task> DatabaseClient::FetchAndLockPendingTasks(int limit, int lookah
     std::lock_guard<std::mutex> lock(db_mutex_);
     std::vector<Task> tasks;
 
-    if (!conn_ || !conn_->is_open()) {
-        try {
-            conn_ = std::make_unique<pqxx::connection>(connection_string_);
-        } catch (const std::exception& e) {
-            spdlog::error("Cannot fetch tasks, DB connection failed: {}", e.what());
-            return tasks;
-        }
+    try {
+        EnsureConnectionLocked();
+    } catch (const std::exception& e) {
+        spdlog::error("Cannot fetch tasks, DB connection failed: {}", e.what());
+        return tasks;
     }
 
     try {
@@ -134,9 +154,7 @@ bool DatabaseClient::UpdateTaskStatus(int64_t task_id, TaskStatusField status_fi
 bool DatabaseClient::UpdateTaskStarted(int64_t task_id) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     try {
-        if (!conn_ || !conn_->is_open()) {
-            conn_ = std::make_unique<pqxx::connection>(connection_string_);
-        }
+        EnsureConnectionLocked();
         pqxx::work txn(*conn_);
         txn.exec_params("UPDATE tasks SET started_at = NOW() WHERE id = $1;", task_id);
         txn.commit();
@@ -151,9 +169,7 @@ bool DatabaseClient::UpdateTaskStarted(int64_t task_id) {
 bool DatabaseClient::UpdateTaskCompleted(int64_t task_id) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     try {
-        if (!conn_ || !conn_->is_open()) {
-            conn_ = std::make_unique<pqxx::connection>(connection_string_);
-        }
+        EnsureConnectionLocked();
         pqxx::work txn(*conn_);
         txn.exec_params("UPDATE tasks SET completed_at = NOW() WHERE id = $1;", task_id);
         txn.commit();
@@ -168,9 +184,7 @@ bool DatabaseClient::UpdateTaskCompleted(int64_t task_id) {
 bool DatabaseClient::UpdateTaskFailed(int64_t task_id) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     try {
-        if (!conn_ || !conn_->is_open()) {
-            conn_ = std::make_unique<pqxx::connection>(connection_string_);
-        }
+        EnsureConnectionLocked();
         pqxx::work txn(*conn_);
         txn.exec_params("UPDATE tasks SET failed_at = NOW() WHERE id = $1;", task_id);
         txn.commit();
@@ -182,12 +196,30 @@ bool DatabaseClient::UpdateTaskFailed(int64_t task_id) {
     }
 }
 
+std::optional<Task> DatabaseClient::GetTaskById(int64_t task_id) {
+    std::lock_guard<std::mutex> lock(db_mutex_);
+    try {
+        EnsureConnectionLocked();
+        pqxx::work txn(*conn_);
+        pqxx::result res = txn.exec_params(
+            "SELECT id, command, scheduled_at, picked_at, started_at, completed_at, failed_at "
+            "FROM tasks WHERE id = $1;",
+            task_id
+        );
+        txn.commit();
+        if (!res.empty()) {
+            return RowToTask(res[0]);
+        }
+    } catch (const std::exception& e) {
+        spdlog::error("Failed to query task {}: {}", task_id, e.what());
+    }
+    return std::nullopt;
+}
+
 int64_t DatabaseClient::InsertTask(const std::string& command, const std::string& scheduled_at_iso) {
     std::lock_guard<std::mutex> lock(db_mutex_);
     try {
-        if (!conn_ || !conn_->is_open()) {
-            conn_ = std::make_unique<pqxx::connection>(connection_string_);
-        }
+        EnsureConnectionLocked();
         pqxx::work txn(*conn_);
         pqxx::result res = txn.exec_params(
             "INSERT INTO tasks (command, scheduled_at) VALUES ($1, $2::timestamp) RETURNING id;",

@@ -39,7 +39,7 @@ public:
     DatabaseClient(DatabaseClient&&) noexcept = default;
     DatabaseClient& operator=(DatabaseClient&&) noexcept = default;
 
-    // Ensures the database connection is open; reconnects if necessary.
+    // Ensures the database connection is open with up to 5 retries; throws if all fail.
     bool EnsureConnection();
 
     // Core 'Secret Sauce' Polling Query:
@@ -54,15 +54,19 @@ public:
     bool UpdateTaskCompleted(int64_t task_id);
     bool UpdateTaskFailed(int64_t task_id);
 
+    // Queries task by primary key ID
+    std::optional<Task> GetTaskById(int64_t task_id);
+
     // Utility to insert a scheduled task into the database
     int64_t InsertTask(const std::string& command, const std::string& scheduled_at_iso);
 
 private:
+    bool EnsureConnectionLocked();
+    static Task RowToTask(const pqxx::row& row);
+
     std::string connection_string_;
     std::unique_ptr<pqxx::connection> conn_;
     std::mutex db_mutex_;
-
-    static Task RowToTask(const pqxx::row& row);
 };
 
 } // namespace chronos

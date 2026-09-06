@@ -1,3 +1,8 @@
+﻿# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
 # Build artifacts
 build/
 cmake-build-*/
@@ -8,7 +13,7 @@ cmake-build-*/
 *.dll
 *.exe
 
-# Local docs (not intended for GitHub repo)
+# Local documentation (excluded from GitHub)
 docs/
 
 # IDE/editor folders
@@ -19,5 +24,6 @@ docs/
 .DS_Store
 Thumbs.db
 
-# Docker local runtime state
+# Docker and runtime logs
 *.log
+scratch/

@@ -10,12 +10,13 @@
 static void PrintUsage(const char* prog_name) {
     std::cout << "Usage: " << prog_name << " [options]\n\n"
               << "Options:\n"
-              << "  --worker_address=<host:port>     Worker target address (default: localhost:50051)\n"
               << "  --coordinator_host=<ip>          Coordinator listen host (default: 0.0.0.0)\n"
               << "  --coordinator_port=<port>        Coordinator listen port (default: 50051)\n"
               << "  --poll_interval_ms=<ms>          DB polling interval in ms (default: 2000)\n"
               << "  --lookahead_seconds=<sec>        Overdue task lookahead in seconds (default: 30)\n"
               << "  --batch_size=<num>               Max tasks to lock per poll (default: 10)\n"
+              << "  --heartbeat_interval_sec=<sec>   Heartbeat interval in seconds (default: 5)\n"
+              << "  --max_heartbeat_misses=<num>     Max heartbeat misses before eviction (default: 3)\n"
               << "  --db_host=<host>                 PostgreSQL host (default: DB_HOST or 127.0.0.1)\n"
               << "  --db_port=<port>                 PostgreSQL port (default: DB_PORT or 5432)\n"
               << "  --db_name=<dbname>               PostgreSQL database (default: DB_NAME or chronos)\n"
@@ -37,8 +38,6 @@ int main(int argc, char** argv) {
         if (arg == "--help" || arg == "-h") {
             PrintUsage(argv[0]);
             return 0;
-        } else if (arg.rfind("--worker_address=", 0) == 0) {
-            config.worker_address = arg.substr(17);
         } else if (arg.rfind("--coordinator_host=", 0) == 0) {
             config.coordinator_host = arg.substr(19);
         } else if (arg.rfind("--coordinator_port=", 0) == 0) {
@@ -49,6 +48,10 @@ int main(int argc, char** argv) {
             try { config.lookahead_seconds = std::stoi(arg.substr(20)); } catch (...) {}
         } else if (arg.rfind("--batch_size=", 0) == 0) {
             try { config.batch_size = std::stoi(arg.substr(13)); } catch (...) {}
+        } else if (arg.rfind("--heartbeat_interval_sec=", 0) == 0) {
+            try { config.heartbeat_interval_sec = std::stoi(arg.substr(25)); } catch (...) {}
+        } else if (arg.rfind("--max_heartbeat_misses=", 0) == 0) {
+            try { config.max_heartbeat_misses = std::stoi(arg.substr(23)); } catch (...) {}
         } else if (arg.rfind("--db_host=", 0) == 0) {
             config.db.host = arg.substr(10);
         } else if (arg.rfind("--db_port=", 0) == 0) {
@@ -68,12 +71,13 @@ int main(int argc, char** argv) {
     spdlog::info("   Chronos Distributed Task Scheduler           ");
     spdlog::info("   Coordinator Node                              ");
     spdlog::info("=================================================");
-    spdlog::info("Coordinator Endpoint: {}:{}", config.coordinator_host, config.coordinator_port);
-    spdlog::info("Target Worker:        {}", config.worker_address);
-    spdlog::info("Poll Interval:        {}ms", config.poll_interval_ms);
-    spdlog::info("Lookahead Window:     {}s", config.lookahead_seconds);
-    spdlog::info("Batch Limit:          {}", config.batch_size);
-    spdlog::info("Database:             {}:{}/{}", config.db.host, config.db.port, config.db.dbname);
+    spdlog::info("Coordinator Endpoint:     {}:{}", config.coordinator_host, config.coordinator_port);
+    spdlog::info("Poll Interval:            {}ms", config.poll_interval_ms);
+    spdlog::info("Lookahead Window:         {}s", config.lookahead_seconds);
+    spdlog::info("Batch Limit:              {}", config.batch_size);
+    spdlog::info("Heartbeat Interval:       {}s", config.heartbeat_interval_sec);
+    spdlog::info("Max Heartbeat Misses:     {}", config.max_heartbeat_misses);
+    spdlog::info("Database:                 {}:{}/{}", config.db.host, config.db.port, config.db.dbname);
 
     try {
         // 3. Instantiate Coordinator and run Boost.Asio event loop

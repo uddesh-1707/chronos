@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package chronos;
 
+// Lifecycle status of a task execution
 enum TaskExecutionStatus {
   TASK_EXECUTION_STATUS_UNSPECIFIED = 0;
   TASK_EXECUTION_STATUS_STARTED = 1;
@@ -9,33 +10,61 @@ enum TaskExecutionStatus {
   TASK_EXECUTION_STATUS_FAILED = 3;
 }
 
-message AssignTaskRequest {
+// -----------------------------------------------------------------------
+// Worker Service Messages (Coordinator -> Worker)
+// -----------------------------------------------------------------------
+
+message SubmitTaskRequest {
   int64 task_id = 1;
   string command = 2;
 }
 
-message AssignTaskResponse {
+message SubmitTaskResponse {
   bool accepted = 1;
   string message = 2;
 }
 
-message ReportStatusRequest {
+// -----------------------------------------------------------------------
+// Coordinator Service Messages (Worker -> Coordinator)
+// -----------------------------------------------------------------------
+
+message HeartbeatRequest {
+  int32 worker_id = 1;
+  string address = 2;
+}
+
+message HeartbeatResponse {
+  bool acknowledged = 1;
+  string message = 2;
+}
+
+message UpdateTaskStatusRequest {
   int64 task_id = 1;
   TaskExecutionStatus status = 2;
   optional string output = 3;
   optional int32 exit_code = 4;
 }
 
-message ReportStatusResponse {
+message UpdateTaskStatusResponse {
   bool acknowledged = 1;
   string message = 2;
 }
 
-// Distributed Scheduler RPC Service
-service Scheduler {
-  // Coordinator -> Worker: Dispatches a task for execution
-  rpc AssignTask (AssignTaskRequest) returns (AssignTaskResponse);
+// -----------------------------------------------------------------------
+// Services
+// -----------------------------------------------------------------------
 
-  // Worker -> Coordinator: Streams execution lifecycle updates (STARTED, COMPLETED, FAILED)
-  rpc ReportStatus (ReportStatusRequest) returns (ReportStatusResponse);
+// Implemented by Worker nodes
+service WorkerService {
+  // Coordinator -> Worker: Submits a task for execution
+  rpc SubmitTask (SubmitTaskRequest) returns (SubmitTaskResponse);
+}
+
+// Implemented by the Coordinator node
+service CoordinatorService {
+  // Worker -> Coordinator: Registers worker and sends periodic heartbeat liveness
+  rpc SendHeartbeat (HeartbeatRequest) returns (HeartbeatResponse);
+
+  // Worker -> Coordinator: Reports lifecycle status transitions (STARTED, COMPLETED, FAILED)
+  rpc UpdateTaskStatus (UpdateTaskStatusRequest) returns (UpdateTaskStatusResponse);
 }

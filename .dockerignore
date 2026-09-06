@@ -1,7 +1,8 @@
-build/
+﻿build/
 .git/
 .gitignore
 .vscode/
 .idea/
 *.log
 scratch/
+docs/

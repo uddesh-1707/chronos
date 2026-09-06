@@ -27,11 +27,26 @@ struct QueuedTask {
     std::string command;
 };
 
-class WorkerServiceImpl;
+class Worker;
+
+class WorkerServiceImpl final : public WorkerService::Service {
+public:
+    explicit WorkerServiceImpl(Worker& worker);
+
+    grpc::Status SubmitTask(grpc::ServerContext* context, 
+                            const SubmitTaskRequest* request, 
+                            SubmitTaskResponse* response) override;
+
+private:
+    Worker& worker_;
+};
 
 class Worker {
 public:
-    explicit Worker(const Config& config, size_t thread_pool_size = 10);
+    explicit Worker(const Config& config, 
+                    size_t thread_pool_size = 10, 
+                    int32_t worker_id = 1, 
+                    int heartbeat_interval = 5);
     ~Worker();
 
     Worker(const Worker&) = delete;
@@ -40,16 +55,20 @@ public:
     // Enqueue task received from Coordinator
     bool EnqueueTask(int64_t task_id, const std::string& command);
 
-    // Starts the thread pool & gRPC server, blocks until Stop()
+    // Starts the thread pool, heartbeat thread & gRPC server, blocks until Stop()
     void Run();
 
     // Initiates graceful shutdown and drains queue
     void Stop();
 
+    // Sends a heartbeat request to Coordinator
+    bool SendHeartbeatToCoordinator();
+
 private:
     void StartGrpcServer();
     void WorkerThreadLoop(size_t worker_id);
     void ExecuteTask(size_t worker_id, const QueuedTask& task);
+    void HeartbeatLoop();
     
     // Reports lifecycle events (STARTED, COMPLETED, FAILED) back to Coordinator
     bool ReportStatusToCoordinator(int64_t task_id, 
@@ -59,6 +78,9 @@ private:
 
     Config config_;
     size_t thread_pool_size_;
+    int32_t worker_id_{1};
+    std::string address_;
+    int heartbeat_interval_{5};
 
     // Thread-safe task queue
     std::queue<QueuedTask> task_queue_;
@@ -70,30 +92,17 @@ private:
     // Worker thread pool
     std::vector<std::thread> thread_pool_;
 
-    // gRPC Server (Listens for AssignTask from Coordinator)
+    // Heartbeat thread
+    std::thread heartbeat_thread_;
+
+    // gRPC Server (Listens for SubmitTask from Coordinator)
     std::unique_ptr<WorkerServiceImpl> service_impl_;
     std::unique_ptr<grpc::Server> server_;
 
-    // gRPC Client Stub (Reports status back to Coordinator)
+    // gRPC Client Stub (Sends Heartbeats & Reports status back to Coordinator)
     std::shared_ptr<grpc::Channel> coordinator_channel_;
-    std::unique_ptr<Scheduler::Stub> coordinator_stub_;
+    std::unique_ptr<CoordinatorService::Stub> coordinator_stub_;
     std::mutex coordinator_stub_mutex_;
-};
-
-class WorkerServiceImpl final : public Scheduler::Service {
-public:
-    explicit WorkerServiceImpl(Worker& worker);
-
-    grpc::Status AssignTask(grpc::ServerContext* context, 
-                            const AssignTaskRequest* request, 
-                            AssignTaskResponse* response) override;
-
-    grpc::Status ReportStatus(grpc::ServerContext* context, 
-                              const ReportStatusRequest* request, 
-                              ReportStatusResponse* response) override;
-
-private:
-    Worker& worker_;
 };
 
 } // namespace chronos

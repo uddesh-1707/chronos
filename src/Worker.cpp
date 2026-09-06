@@ -21,13 +21,13 @@ namespace chronos {
 WorkerServiceImpl::WorkerServiceImpl(Worker& worker)
     : worker_(worker) {}
 
-grpc::Status WorkerServiceImpl::AssignTask(grpc::ServerContext* /*context*/, 
-                                           const AssignTaskRequest* request, 
-                                           AssignTaskResponse* response) {
+grpc::Status WorkerServiceImpl::SubmitTask(grpc::ServerContext* /*context*/, 
+                                           const SubmitTaskRequest* request, 
+                                           SubmitTaskResponse* response) {
     int64_t task_id = request->task_id();
     const std::string& command = request->command();
 
-    spdlog::info("[gRPC] Received AssignTask for Task ID {}: '{}'", task_id, command);
+    spdlog::info("[gRPC] Received SubmitTask for Task ID {}: '{}'", task_id, command);
 
     bool accepted = worker_.EnqueueTask(task_id, command);
     response->set_accepted(accepted);
@@ -41,31 +41,41 @@ grpc::Status WorkerServiceImpl::AssignTask(grpc::ServerContext* /*context*/,
     }
 }
 
-grpc::Status WorkerServiceImpl::ReportStatus(grpc::ServerContext* /*context*/, 
-                                             const ReportStatusRequest* /*request*/, 
-                                             ReportStatusResponse* response) {
-    response->set_acknowledged(false);
-    response->set_message("ReportStatus is handled by Coordinator");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "ReportStatus not supported on Worker");
-}
-
 // -------------------------------------------------------------------------
 // Worker Implementation
 // -------------------------------------------------------------------------
 
-Worker::Worker(const Config& config, size_t thread_pool_size)
+Worker::Worker(const Config& config, size_t thread_pool_size, int32_t worker_id, int heartbeat_interval)
     : config_(config),
-      thread_pool_size_(thread_pool_size > 0 ? thread_pool_size : 10) {
+      thread_pool_size_(thread_pool_size > 0 ? thread_pool_size : 10),
+      worker_id_(worker_id),
+      heartbeat_interval_(heartbeat_interval > 0 ? heartbeat_interval : 5) {
     
-    // Connect gRPC client to Coordinator to report task statuses
+    // Determine address to advertise to Coordinator
+    address_ = config_.worker_address;
+    if (const char* adv_env = std::getenv("WORKER_ADVERTISE_ADDR")) {
+        address_ = adv_env;
+    } else if (address_.rfind("0.0.0.0:", 0) == 0) {
+        address_.replace(0, 7, "127.0.0.1");
+    }
+
+    if (const char* wid_env = std::getenv("WORKER_ID")) {
+        try { worker_id_ = std::stoi(wid_env); } catch (...) {}
+    }
+
+    if (const char* hi_env = std::getenv("HEARTBEAT_INTERVAL_SEC")) {
+        try { heartbeat_interval_ = std::stoi(hi_env); } catch (...) {}
+    }
+
+    // Connect gRPC client to Coordinator to send heartbeats and report status
     std::string coordinator_endpoint = config_.coordinator_host + ":" + std::to_string(config_.coordinator_port);
     if (coordinator_endpoint.rfind("0.0.0.0:", 0) == 0) {
         coordinator_endpoint.replace(0, 7, "127.0.0.1");
     }
     
-    spdlog::info("Configuring Coordinator gRPC target: {}", coordinator_endpoint);
+    spdlog::info("Worker ID {}: Configuring Coordinator gRPC target: {}", worker_id_, coordinator_endpoint);
     coordinator_channel_ = grpc::CreateChannel(coordinator_endpoint, grpc::InsecureChannelCredentials());
-    coordinator_stub_ = Scheduler::NewStub(coordinator_channel_);
+    coordinator_stub_ = CoordinatorService::NewStub(coordinator_channel_);
 }
 
 Worker::~Worker() {
@@ -113,6 +123,55 @@ void Worker::StartGrpcServer() {
     spdlog::info("Worker gRPC server listening on {}", listen_address);
 }
 
+bool Worker::SendHeartbeatToCoordinator() {
+    std::lock_guard<std::mutex> lock(coordinator_stub_mutex_);
+    if (!coordinator_stub_) {
+        spdlog::error("Cannot send heartbeat: Coordinator stub not initialized");
+        return false;
+    }
+
+    HeartbeatRequest request;
+    request.set_worker_id(worker_id_);
+    request.set_address(address_);
+
+    HeartbeatResponse response;
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
+
+    grpc::Status status = coordinator_stub_->SendHeartbeat(&context, request, &response);
+    if (status.ok() && response.acknowledged()) {
+        spdlog::debug("Worker ID {} heartbeat acknowledged by Coordinator (Address: {})", worker_id_, address_);
+        return true;
+    } else {
+        std::string err = status.ok() ? response.message() : status.error_message();
+        spdlog::warn("Heartbeat failed for Worker ID {} (Address: {}): {}", worker_id_, address_, err);
+        return false;
+    }
+}
+
+void Worker::HeartbeatLoop() {
+    spdlog::info("Heartbeat loop started for Worker ID {} (interval: {}s, target address: {})", 
+                 worker_id_, heartbeat_interval_, address_);
+
+    // Send initial registration heartbeat immediately
+    SendHeartbeatToCoordinator();
+
+    while (!stop_requested_) {
+        // Sleep in 100ms intervals to respond quickly to shutdown signal
+        for (int i = 0; i < heartbeat_interval_ * 10 && !stop_requested_; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+
+        if (stop_requested_) {
+            break;
+        }
+
+        SendHeartbeatToCoordinator();
+    }
+
+    spdlog::debug("Heartbeat loop exiting for Worker ID {}", worker_id_);
+}
+
 bool Worker::ReportStatusToCoordinator(int64_t task_id, 
                                        TaskExecutionStatus status, 
                                        const std::string& output, 
@@ -123,7 +182,7 @@ bool Worker::ReportStatusToCoordinator(int64_t task_id,
         return false;
     }
 
-    ReportStatusRequest request;
+    UpdateTaskStatusRequest request;
     request.set_task_id(task_id);
     request.set_status(status);
     if (!output.empty()) {
@@ -131,11 +190,11 @@ bool Worker::ReportStatusToCoordinator(int64_t task_id,
     }
     request.set_exit_code(exit_code);
 
-    ReportStatusResponse response;
+    UpdateTaskStatusResponse response;
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
 
-    grpc::Status grpc_status = coordinator_stub_->ReportStatus(&context, request, &response);
+    grpc::Status grpc_status = coordinator_stub_->UpdateTaskStatus(&context, request, &response);
     if (!grpc_status.ok()) {
         spdlog::error("Failed to report status to coordinator for Task ID {}: {}", 
                       task_id, grpc_status.error_message());
@@ -145,9 +204,9 @@ bool Worker::ReportStatusToCoordinator(int64_t task_id,
     return response.acknowledged();
 }
 
-void Worker::ExecuteTask(size_t worker_id, const QueuedTask& task) {
+void Worker::ExecuteTask(size_t worker_thread_id, const QueuedTask& task) {
     // 1. Immediately report STARTED status to the Coordinator
-    spdlog::info("[Worker Thread {}] Starting Task ID {}: '{}'", worker_id, task.task_id, task.command);
+    spdlog::info("[Worker Thread {}] Starting Task ID {}: '{}'", worker_thread_id, task.task_id, task.command);
     ReportStatusToCoordinator(task.task_id, TASK_EXECUTION_STATUS_STARTED);
 
     std::string output;
@@ -181,11 +240,16 @@ void Worker::ExecuteTask(size_t worker_id, const QueuedTask& task) {
             }
         });
 
-        // 3. Monitor with 60-second timeout
+        // 3. Execution timeout watchdog (60 seconds)
         auto start_time = std::chrono::steady_clock::now();
         bool timed_out = false;
+
         while (child_proc.running()) {
-            if (std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start_time).count() > 60) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - start_time
+            ).count();
+
+            if (elapsed > 60) {
                 timed_out = true;
                 child_proc.terminate();
                 break;
@@ -203,7 +267,7 @@ void Worker::ExecuteTask(size_t worker_id, const QueuedTask& task) {
         }
 
         if (timed_out) {
-            spdlog::warn("[Worker Thread {}] Task ID {} timed out after 60s", worker_id, task.task_id);
+            spdlog::warn("[Worker Thread {}] Task ID {} timed out after 60s", worker_thread_id, task.task_id);
             output += "\n[Chronos] Process timed out after 60 seconds.";
             exit_code = -1;
             execution_success = false;
@@ -213,7 +277,7 @@ void Worker::ExecuteTask(size_t worker_id, const QueuedTask& task) {
         }
     } catch (const std::exception& e) {
         spdlog::error("[Worker Thread {}] Exception executing Task ID {}: {}", 
-                      worker_id, task.task_id, e.what());
+                      worker_thread_id, task.task_id, e.what());
         output += "\n[Chronos Exception] " + std::string(e.what());
         exit_code = -1;
         execution_success = false;
@@ -222,17 +286,17 @@ void Worker::ExecuteTask(size_t worker_id, const QueuedTask& task) {
     // 4. Report COMPLETED or FAILED back to Coordinator
     if (execution_success) {
         spdlog::info("[Worker Thread {}] Task ID {} COMPLETED successfully (exit_code: 0)", 
-                     worker_id, task.task_id);
+                     worker_thread_id, task.task_id);
         ReportStatusToCoordinator(task.task_id, TASK_EXECUTION_STATUS_COMPLETED, output, exit_code);
     } else {
         spdlog::warn("[Worker Thread {}] Task ID {} FAILED (exit_code: {})", 
-                     worker_id, task.task_id, exit_code);
+                     worker_thread_id, task.task_id, exit_code);
         ReportStatusToCoordinator(task.task_id, TASK_EXECUTION_STATUS_FAILED, output, exit_code);
     }
 }
 
-void Worker::WorkerThreadLoop(size_t worker_id) {
-    spdlog::debug("[Worker Thread {}] Started and waiting for tasks.", worker_id);
+void Worker::WorkerThreadLoop(size_t worker_thread_id) {
+    spdlog::debug("[Worker Thread {}] Started and waiting for tasks.", worker_thread_id);
 
     while (true) {
         QueuedTask task;
@@ -251,10 +315,10 @@ void Worker::WorkerThreadLoop(size_t worker_id) {
             task_queue_.pop();
         }
 
-        ExecuteTask(worker_id, task);
+        ExecuteTask(worker_thread_id, task);
     }
 
-    spdlog::debug("[Worker Thread {}] Exiting worker loop.", worker_id);
+    spdlog::debug("[Worker Thread {}] Exiting worker loop.", worker_thread_id);
 }
 
 void Worker::Run() {
@@ -262,7 +326,7 @@ void Worker::Run() {
         return;
     }
 
-    spdlog::info("Starting Chronos Worker with {} execution threads...", thread_pool_size_);
+    spdlog::info("Starting Chronos Worker ID {} with {} execution threads...", worker_id_, thread_pool_size_);
 
     thread_pool_.reserve(thread_pool_size_);
     for (size_t i = 0; i < thread_pool_size_; ++i) {
@@ -271,15 +335,21 @@ void Worker::Run() {
         });
     }
 
+    // Start gRPC server
     StartGrpcServer();
 
-    spdlog::info("Worker is ready and waiting for assignments.");
+    // Start periodic heartbeat thread
+    heartbeat_thread_ = std::thread([this]() {
+        HeartbeatLoop();
+    });
+
+    spdlog::info("Worker ID {} is ready and waiting for assignments.", worker_id_);
 
     if (server_) {
         server_->Wait();
     }
 
-    spdlog::info("Worker server has completed execution.");
+    spdlog::info("Worker ID {} server has completed execution.", worker_id_);
 }
 
 void Worker::Stop() {
@@ -287,10 +357,15 @@ void Worker::Stop() {
         return;
     }
 
-    spdlog::info("Initiating graceful Worker shutdown...");
+    spdlog::info("Initiating graceful Worker ID {} shutdown...", worker_id_);
 
     stop_requested_ = true;
     queue_cv_.notify_all();
+
+    // Join heartbeat thread
+    if (heartbeat_thread_.joinable()) {
+        heartbeat_thread_.join();
+    }
 
     if (server_) {
         server_->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(2));
@@ -303,7 +378,7 @@ void Worker::Stop() {
     }
     thread_pool_.clear();
 
-    spdlog::info("Worker graceful shutdown complete. All threads joined.");
+    spdlog::info("Worker ID {} graceful shutdown complete. All threads joined.", worker_id_);
 }
 
 } // namespace chronos
