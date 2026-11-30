@@ -12,9 +12,9 @@ A modern, high-performance, fault-tolerant distributed task scheduler implemente
 
 ## 🎬 Project Demo
 
-[![Chronos Launch Video Poster](brag-output/brag.jpg)](brag-output/brag.mp4)
+[![Chronos Launch Video Poster](brag-output/brag.jpg)](https://drive.google.com/file/d/1s0LlEi_fzioMwUGhTA3gi-A7fXfopQmr/view?usp=sharing)
 
-- **Watch the 20s Launch Video:** [`brag-output/brag.mp4`](brag-output/brag.mp4)
+- **Watch the 20s Launch Video:** [Watch Demo on Google Drive](https://drive.google.com/file/d/1s0LlEi_fzioMwUGhTA3gi-A7fXfopQmr/view?usp=sharing)
 
 > *Showcases real `POST /schedule` ingestion, PostgreSQL `FOR UPDATE SKIP LOCKED` atomic claiming, async gRPC round-robin dispatch, 15s heartbeat eviction, and `GET /status` timestamp lifecycle tracking.*
 
