@@ -1,11 +1,16 @@
-﻿# Environment variables and secrets
+# Environment variables and secrets
 .env
 .env.*
+.env.local
+.env.*.local
 !.env.example
 
 # Build artifacts
 build/
 cmake-build-*/
+dist/
+.next/
+coverage/
 *.o
 *.obj
 *.so
@@ -13,12 +18,27 @@ cmake-build-*/
 *.dll
 *.exe
 
+# Dependencies and caches
+node_modules/
+.cache/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
 # Local documentation (excluded from GitHub)
 docs/
 
-# IDE/editor folders
+# IDE/editor folders and temporary files
 .vscode/
 .idea/
+*.swp
+*.swo
+*.tmp
+*.bak
+*~
+tmp/
+temp/
 
 # OS files
 .DS_Store
@@ -27,3 +47,10 @@ Thumbs.db
 # Docker and runtime logs
 *.log
 scratch/
+
+# Hyperframes & /brag intermediate files (keep final video & poster)
+.hyperframes/
+brag-output/*
+!brag-output/brag.mp4
+!brag-output/brag.jpg
+brag-output-*
